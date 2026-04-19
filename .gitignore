@@ -1,0 +1,18 @@
+.idea/
+__pycache__/
+*.py[cod]
+
+# Local OCR inputs/outputs
+photos/
+output/
+unrecognized/
+errorlog/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
