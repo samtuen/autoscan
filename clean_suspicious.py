@@ -79,7 +79,7 @@ def scan_output_folder(output_dir: Path, threshold: int = 5) -> dict:
                 suspicious[item.name] = count
 
     # 显示统计信息
-    print(f"\n扫描结果:")
+    print("\n扫描结果:")
     print(f"  总文件夹数: {total_folders}")
     print(f"  总图片数: {total_images}")
     print(f"  可疑文件夹数: {len(suspicious)} (图片 < {threshold}张)")

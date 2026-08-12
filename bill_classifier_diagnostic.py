@@ -130,7 +130,7 @@ class DiagnosticClassifier:
                         print(f"         ✓ 直接匹配成功: {number}")
                     return number, confidence, results
                 elif verbose and upper_text != text.upper():
-                    print(f"         (直接匹配失败)")
+                    print("         (直接匹配失败)")
 
             # 策略2: 尝试轻量纠错（只纠明显的错误）
             for i, (bbox, text, confidence) in enumerate(results):
@@ -192,7 +192,7 @@ class DiagnosticClassifier:
                 return number, avg_conf, results
             else:
                 if verbose:
-                    print(f"         ✗ 未找到符合格式的编号")
+                    print("         ✗ 未找到符合格式的编号")
 
         except Exception as exc:
             print(f"    [WARN] [{region_name or '未命名区域'}] OCR 失败: {exc}",
@@ -271,7 +271,7 @@ class DiagnosticClassifier:
                 wait_for_exit("\n按 Enter 继续...")
             return True, number
         else:
-            print(f"\n✗ 识别失败")
+            print("\n✗ 识别失败")
             if show_prompt:
                 wait_for_exit("\n按 Enter 继续...")
             return False, None
@@ -296,7 +296,7 @@ class DiagnosticClassifier:
 
         # 总结
         print(f"\n\n{'='*70}")
-        print(f"诊断完成！")
+        print("诊断完成！")
         print(f"  成功: {success} 张")
         print(f"  失败: {failed} 张")
         print(f"{'='*70}")
@@ -351,7 +351,7 @@ def interactive_mode(classifier):
             if not output_dir.exists():
                 raise DirectoryScanError("output 文件夹不存在")
 
-            print(f"\noutput 文件夹下的分类:")
+            print("\noutput 文件夹下的分类:")
             dirs = sorted(d for d in output_dir.iterdir() if d.is_dir())
             for i, d in enumerate(dirs, 1):
                 count = len(list_images(d, IMAGE_SUFFIXES))
