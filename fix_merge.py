@@ -7,10 +7,20 @@
 不修改OCR逻辑，安全可靠。
 """
 
-import shutil
+from __future__ import annotations
+
 import argparse
+import sys
 from pathlib import Path
-from collections import defaultdict
+
+from file_ops import (
+    IMAGE_SUFFIXES,
+    DirectoryScanError,
+    FileMoveError,
+    confirm,
+    list_images,
+    move_file,
+)
 
 
 # 易混淆字符对（按优先级排序）
@@ -22,11 +32,12 @@ CONFUSION_FIXES = [
 
 
 def get_image_count(folder: Path) -> int:
-    """获取文件夹中的图片数量"""
-    if not folder.exists():
-        return 0
-    return len([f for f in folder.iterdir()
-                if f.is_file() and f.suffix.lower() in {'.jpg', '.jpeg', '.png', '.bmp'}])
+    """获取文件夹中的图片数量
+
+    Raises:
+        DirectoryScanError: 目录无法读取。
+    """
+    return len(list_images(folder, IMAGE_SUFFIXES))
 
 
 def find_similar_folders(output_dir: Path) -> list:
@@ -34,9 +45,17 @@ def find_similar_folders(output_dir: Path) -> list:
     找出可能需要合并的文件夹
 
     Returns: [(正确文件夹, 错误文件夹列表)]
+
+    Raises:
+        DirectoryScanError: output 目录无法读取。
     """
     folders = {}
-    for item in output_dir.iterdir():
+    try:
+        entries = list(output_dir.iterdir())
+    except OSError as exc:
+        raise DirectoryScanError(f"读取目录 {output_dir} 失败: {exc}") from exc
+
+    for item in entries:
         if item.is_dir():
             count = get_image_count(item)
             if count > 0:
@@ -68,34 +87,24 @@ def find_similar_folders(output_dir: Path) -> list:
     return merge_groups
 
 
-def merge_folders(source: Path, target: Path, dry_run: bool = False) -> int:
-    """合并文件夹：将source中的所有图片移动到target"""
+def merge_folders(source: Path, target: Path) -> tuple[int, int]:
+    """合并文件夹：将 source 中的所有图片移动到 target
+
+    Returns:
+        tuple[int, int]: (成功移动数量, 失败数量)
+    """
     moved = 0
-    for img_file in source.iterdir():
-        if not img_file.is_file():
-            continue
-        if img_file.suffix.lower() not in {'.jpg', '.jpeg', '.png', '.bmp'}:
-            continue
+    failed = 0
 
-        # 处理重名
-        target_path = target / img_file.name
-        counter = 1
-        while target_path.exists():
-            stem = img_file.stem
-            suffix = img_file.suffix
-            target_path = target / f"{stem}_{counter}{suffix}"
-            counter += 1
+    for img_file in list_images(source, IMAGE_SUFFIXES):
+        try:
+            move_file(img_file, target)
+            moved += 1
+        except FileMoveError as exc:
+            print(f"  [错误] {exc}", file=sys.stderr, flush=True)
+            failed += 1
 
-        if dry_run:
-            print(f"  [预览] {img_file.name} -> {target_path.name}")
-        else:
-            try:
-                shutil.move(str(img_file), str(target_path))
-                moved += 1
-            except Exception as e:
-                print(f"  [错误] 移动失败: {e}")
-
-    return moved
+    return moved, failed
 
 
 def main():
@@ -139,8 +148,8 @@ def main():
     output_dir = Path(args.output)
 
     if not output_dir.exists():
-        print(f"错误: {output_dir} 不存在")
-        return
+        print(f"错误: {output_dir} 不存在", file=sys.stderr)
+        return 1
 
     print("=" * 60)
     print("后处理合并脚本")
@@ -151,11 +160,15 @@ def main():
     print()
 
     # 找出需要合并的文件夹
-    merge_groups = find_similar_folders(output_dir)
+    try:
+        merge_groups = find_similar_folders(output_dir)
+    except DirectoryScanError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
 
     if not merge_groups:
         print("未发现需要合并的文件夹")
-        return
+        return 0
 
     # 显示结果
     print(f"发现 {len(merge_groups)} 组可能需要合并:")
@@ -190,22 +203,22 @@ def main():
         to_merge = [g for g in merge_groups if g['should_merge']]
         if not to_merge:
             print("没有需要合并的文件夹")
-            return
+            return 0
 
         print(f"\n将合并 {len(to_merge)} 组文件夹:")
         for g in to_merge:
             print(f"  {g['wrong']} -> {g['correct']}")
 
-        response = input("\n确认执行？(y/n): ").strip().lower()
-        if response != 'y':
+        if not confirm("\n确认执行？(y/n): "):
             print("已取消")
-            return
+            return 0
 
     # 执行合并
     print("\n开始处理...")
     print("-" * 60)
 
     total_moved = 0
+    total_failed = 0
     deleted_folders = []
 
     for group in merge_groups:
@@ -218,29 +231,45 @@ def main():
         print(f"\n合并: {group['wrong']} -> {group['correct']}")
 
         if args.dry_run:
-            # 预览
             count = get_image_count(wrong_folder)
             print(f"  [预览] 将移动 {count} 张图片")
             total_moved += count
-        else:
-            # 实际合并
-            moved = merge_folders(wrong_folder, correct_folder, dry_run=False)
-            total_moved += moved
+            continue
 
-            # 删除空文件夹
-            try:
-                wrong_folder.rmdir()
-                deleted_folders.append(group['wrong'])
-                print(f"  ✓ 已移动 {moved} 张，已删除文件夹")
-            except Exception as e:
-                print(f"  ⚠ 已移动 {moved} 张，但删除文件夹失败: {e}")
+        moved, failed = merge_folders(wrong_folder, correct_folder)
+        total_moved += moved
+        total_failed += failed
+
+        if failed:
+            print(f"  ⚠ 已移动 {moved} 张，{failed} 张移动失败，保留原文件夹")
+            continue
+
+        # 删除空文件夹
+        try:
+            wrong_folder.rmdir()
+            deleted_folders.append(group['wrong'])
+            print(f"  ✓ 已移动 {moved} 张，已删除文件夹")
+        except OSError as exc:
+            total_failed += 1
+            print(f"  ⚠ 已移动 {moved} 张，但删除文件夹失败: {exc}", file=sys.stderr)
 
     print("\n" + "=" * 60)
     print("处理完成！")
     print(f"  移动图片: {total_moved} 张")
     print(f"  删除文件夹: {len(deleted_folders)} 个")
+    if total_failed:
+        print(f"  失败操作: {total_failed} 个（详见上面的错误行）")
     print("=" * 60)
+
+    return 1 if total_failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(main())
+    except (DirectoryScanError, OSError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\n已中断", file=sys.stderr)
+        sys.exit(130)

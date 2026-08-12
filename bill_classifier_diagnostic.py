@@ -12,14 +12,24 @@
 5. python bill_classifier_diagnostic.py --all         # 诊断所有文件夹
 """
 
-import os
 import re
 import argparse
+import random
+import sys
 from pathlib import Path
 import cv2
 import numpy as np
 import easyocr
-from collections import defaultdict
+
+from file_ops import (
+    IMAGE_SUFFIXES,
+    DirectoryScanError,
+    ImageReadError,
+    list_images,
+    prompt_int,
+    prompt_text,
+    wait_for_exit,
+)
 
 # 支持更多格式变体
 BILL_NUMBER_PATTERNS = [
@@ -51,13 +61,33 @@ class DiagnosticClassifier:
 
     def __init__(self):
         print("初始化 EasyOCR...")
-        self.reader = easyocr.Reader(['en'], gpu=True, verbose=False)
+        try:
+            self.reader = easyocr.Reader(['en'], gpu=True, verbose=False)
+        except Exception as exc:
+            raise RuntimeError(
+                f"EasyOCR 初始化失败: {exc}\n"
+                "请检查依赖安装、模型下载（首次运行需要网络）以及 GPU/CUDA 环境。"
+            ) from exc
         print("初始化完成\n")
 
     def read_image(self, image_path):
-        """读取图片（支持中文路径）"""
-        img_array = np.fromfile(str(image_path), dtype=np.uint8)
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        """读取图片（支持中文路径）
+
+        Raises:
+            ImageReadError: 文件无法读取或无法解码。
+        """
+        try:
+            img_array = np.fromfile(str(image_path), dtype=np.uint8)
+        except OSError as exc:
+            raise ImageReadError(f"读取文件失败: {exc}") from exc
+
+        if img_array.size == 0:
+            raise ImageReadError("文件为空")
+
+        img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        if img is None:
+            raise ImageReadError("解码失败（文件可能损坏或格式不支持）")
+        return img
 
     def try_match_patterns(self, text):
         """尝试匹配所有模式"""
@@ -164,9 +194,9 @@ class DiagnosticClassifier:
                 if verbose:
                     print(f"         ✗ 未找到符合格式的编号")
 
-        except Exception as e:
-            if verbose:
-                print(f"    [{region_name}] 错误: {e}")
+        except Exception as exc:
+            print(f"    [WARN] [{region_name or '未命名区域'}] OCR 失败: {exc}",
+                  file=sys.stderr, flush=True)
 
         return None, 0, []
 
@@ -222,9 +252,12 @@ class DiagnosticClassifier:
         print(f"路径: {image_path}")
         print(f"{'='*70}")
 
-        img = self.read_image(image_path)
-        if img is None:
-            print("X 无法读取图片")
+        try:
+            img = self.read_image(image_path)
+        except ImageReadError as exc:
+            print(f"X 无法读取图片: {exc}")
+            if show_prompt:
+                wait_for_exit("\n按 Enter 继续...")
             return False, None
 
         print(f"图片尺寸: {img.shape[1]}x{img.shape[0]}")
@@ -235,12 +268,12 @@ class DiagnosticClassifier:
             (number, confidence, ocr_results), region = result
             print(f"\n✓ 识别成功: {number}")
             if show_prompt:
-                input("\n按 Enter 继续...")
+                wait_for_exit("\n按 Enter 继续...")
             return True, number
         else:
             print(f"\n✗ 识别失败")
             if show_prompt:
-                input("\n按 Enter 继续...")
+                wait_for_exit("\n按 Enter 继续...")
             return False, None
 
     def process_images(self, image_files, show_prompt=True):
@@ -272,23 +305,20 @@ class DiagnosticClassifier:
 
 
 def get_image_files_from_path(path_str):
-    """从路径获取图片文件"""
+    """从路径获取图片文件
+
+    Raises:
+        DirectoryScanError: 路径不存在或无法读取。
+    """
     path = Path(path_str)
 
     if not path.exists():
-        print(f"错误: 路径不存在: {path_str}")
-        return []
+        raise DirectoryScanError(f"路径不存在: {path_str}")
 
-    # 如果是单个文件
     if path.is_file():
         return [path]
 
-    # 如果是文件夹，获取所有图片
-    image_files = [
-        f for f in path.iterdir()
-        if f.is_file() and f.suffix.lower() in {'.jpg', '.jpeg', '.png', '.bmp'}
-    ]
-    return sorted(image_files)
+    return list_images(path, IMAGE_SUFFIXES)
 
 
 def interactive_mode(classifier):
@@ -304,66 +334,73 @@ def interactive_mode(classifier):
     print("5. 随机抽样 unrecognized")
     print()
 
-    choice = input("请选择 (1-5): ").strip()
+    choice = prompt_text("请选择 (1-5): ")
 
     image_files = []
 
-    if choice == "1":
-        unrecognized_dir = Path("unrecognized")
-        if unrecognized_dir.exists():
-            image_files = get_image_files_from_path(unrecognized_dir)
+    try:
+        if choice == "1":
+            image_files = get_image_files_from_path(Path("unrecognized"))
             print(f"\n找到 {len(image_files)} 张未识别图片")
-            num = input(f"要诊断几张？(默认全部): ").strip()
-            if num:
-                image_files = image_files[:int(num)]
-        else:
-            print("unrecognized 文件夹不存在")
+            num = prompt_int("要诊断几张？(默认全部): ")
+            if num is not None:
+                image_files = image_files[:num]
 
-    elif choice == "2":
-        output_dir = Path("output")
-        if output_dir.exists():
+        elif choice == "2":
+            output_dir = Path("output")
+            if not output_dir.exists():
+                raise DirectoryScanError("output 文件夹不存在")
+
             print(f"\noutput 文件夹下的分类:")
-            dirs = [d for d in output_dir.iterdir() if d.is_dir()]
-            for i, d in enumerate(sorted(dirs), 1):
-                count = len(list(d.glob('*.*')))
+            dirs = sorted(d for d in output_dir.iterdir() if d.is_dir())
+            for i, d in enumerate(dirs, 1):
+                count = len(list_images(d, IMAGE_SUFFIXES))
                 print(f"  {i}. {d.name} ({count} 张)")
 
-            dir_choice = input("\n请输入分类名称或编号: ").strip()
+            dir_choice = prompt_text("\n请输入分类名称或编号: ")
+            if not dir_choice:
+                raise DirectoryScanError("没有输入分类名称或编号")
             if dir_choice.isdigit():
                 idx = int(dir_choice) - 1
-                if 0 <= idx < len(dirs):
-                    target_dir = sorted(dirs)[idx]
-                    image_files = get_image_files_from_path(target_dir)
+                if not 0 <= idx < len(dirs):
+                    raise DirectoryScanError(f"编号超出范围: {dir_choice}")
+                image_files = get_image_files_from_path(dirs[idx])
             else:
-                target_dir = output_dir / dir_choice
-                image_files = get_image_files_from_path(target_dir)
+                image_files = get_image_files_from_path(output_dir / dir_choice)
+
+        elif choice == "3":
+            folder_path = prompt_text("请输入文件夹路径: ")
+            if not folder_path:
+                raise DirectoryScanError("没有输入文件夹路径")
+            image_files = get_image_files_from_path(folder_path)
+            print(f"找到 {len(image_files)} 张图片")
+
+        elif choice == "4":
+            file_path = prompt_text("请输入图片路径: ")
+            if not file_path:
+                raise DirectoryScanError("没有输入图片路径")
+            image_files = get_image_files_from_path(file_path)
+
+        elif choice == "5":
+            image_files = get_image_files_from_path(Path("unrecognized"))
+            num = prompt_int("抽样几张？(默认5): ", default=5) or 5
+            image_files = random.sample(image_files, min(num, len(image_files)))
+
         else:
-            print("output 文件夹不存在")
+            print(f"错误: 无效的选择: {choice!r}", file=sys.stderr)
+            return 1
 
-    elif choice == "3":
-        folder_path = input("请输入文件夹路径: ").strip()
-        image_files = get_image_files_from_path(folder_path)
-        print(f"找到 {len(image_files)} 张图片")
+    except DirectoryScanError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
 
-    elif choice == "4":
-        file_path = input("请输入图片路径: ").strip()
-        image_files = get_image_files_from_path(file_path)
+    if not image_files:
+        print("没有找到图片文件", file=sys.stderr)
+        return 1
 
-    elif choice == "5":
-        unrecognized_dir = Path("unrecognized")
-        if unrecognized_dir.exists():
-            import random
-            image_files = get_image_files_from_path(unrecognized_dir)
-            num = input("抽样几张？(默认5): ").strip() or "5"
-            image_files = random.sample(image_files, min(int(num), len(image_files)))
-        else:
-            print("unrecognized 文件夹不存在")
-
-    if image_files:
-        show_prompt = input("\n每张图片后暂停？(y/n, 默认y): ").strip().lower() != 'n'
-        classifier.process_images(image_files, show_prompt)
-    else:
-        print("没有找到图片文件")
+    show_prompt = prompt_text("\n每张图片后暂停？(y/n, 默认y): ", default="y").lower() != 'n'
+    classifier.process_images(image_files, show_prompt)
+    return 0
 
 
 def main():
@@ -399,20 +436,27 @@ def main():
     print("=" * 70)
     print()
 
-    classifier = DiagnosticClassifier()
+    try:
+        classifier = DiagnosticClassifier()
 
-    if args.path:
-        # 命令行指定了路径
+        if not args.path:
+            return interactive_mode(classifier)
+
         image_files = get_image_files_from_path(args.path)
-        if image_files:
-            show_prompt = not args.no_pause
-            classifier.process_images(image_files, show_prompt)
-        else:
-            print(f"错误: 无法从 '{args.path}' 获取图片")
-    else:
-        # 交互模式
-        interactive_mode(classifier)
+        if not image_files:
+            print(f"错误: 无法从 '{args.path}' 获取图片", file=sys.stderr)
+            return 1
+
+        classifier.process_images(image_files, show_prompt=not args.no_pause)
+    except (RuntimeError, DirectoryScanError, OSError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\n已中断", file=sys.stderr)
+        return 130
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
