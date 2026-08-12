@@ -1,0 +1,4 @@
+# 测试依赖（单元测试用替身模拟 easyocr/cv2/torch，无需安装重型依赖）
+pytest>=8.0.0
+pytest-cov>=5.0.0
+numpy>=1.24.0
