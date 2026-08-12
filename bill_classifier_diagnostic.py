@@ -271,6 +271,36 @@ class DiagnosticClassifier:
         return results
 
 
+def parse_positive_int(raw, default=None):
+    """解析用户输入的正整数，非法输入返回默认值"""
+    raw = (raw or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        print(f"无效的数字: {raw!r}，使用默认值")
+        return default
+    if value <= 0:
+        print(f"数字必须大于0: {value}，使用默认值")
+        return default
+    return value
+
+
+def resolve_subdirectory(base_dir: Path, name: str):
+    """解析 base_dir 下的子目录名，拒绝越界路径"""
+    if not name or name in {'.', '..'} or Path(name).is_absolute():
+        print(f"无效的分类名称: {name!r}")
+        return None
+
+    base_resolved = base_dir.resolve()
+    candidate = (base_dir / name).resolve()
+    if candidate != base_resolved and base_resolved not in candidate.parents:
+        print(f"分类名称超出 {base_dir} 范围: {name!r}")
+        return None
+    return candidate
+
+
 def get_image_files_from_path(path_str):
     """从路径获取图片文件"""
     path = Path(path_str)
@@ -313,9 +343,9 @@ def interactive_mode(classifier):
         if unrecognized_dir.exists():
             image_files = get_image_files_from_path(unrecognized_dir)
             print(f"\n找到 {len(image_files)} 张未识别图片")
-            num = input(f"要诊断几张？(默认全部): ").strip()
+            num = parse_positive_int(input(f"要诊断几张？(默认全部): "))
             if num:
-                image_files = image_files[:int(num)]
+                image_files = image_files[:num]
         else:
             print("unrecognized 文件夹不存在")
 
@@ -334,9 +364,12 @@ def interactive_mode(classifier):
                 if 0 <= idx < len(dirs):
                     target_dir = sorted(dirs)[idx]
                     image_files = get_image_files_from_path(target_dir)
+                else:
+                    print(f"编号超出范围: {dir_choice}")
             else:
-                target_dir = output_dir / dir_choice
-                image_files = get_image_files_from_path(target_dir)
+                target_dir = resolve_subdirectory(output_dir, dir_choice)
+                if target_dir is not None:
+                    image_files = get_image_files_from_path(target_dir)
         else:
             print("output 文件夹不存在")
 
@@ -354,8 +387,8 @@ def interactive_mode(classifier):
         if unrecognized_dir.exists():
             import random
             image_files = get_image_files_from_path(unrecognized_dir)
-            num = input("抽样几张？(默认5): ").strip() or "5"
-            image_files = random.sample(image_files, min(int(num), len(image_files)))
+            num = parse_positive_int(input("抽样几张？(默认5): "), default=5)
+            image_files = random.sample(image_files, min(num, len(image_files)))
         else:
             print("unrecognized 文件夹不存在")
 

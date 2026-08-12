@@ -133,7 +133,7 @@ class FixedClassifier:
                 return number, avg_conf, results
 
         except Exception as e:
-            pass
+            print(f"  ! OCR 异常 ({region_name}): {e}")
 
         return None, 0, []
 
