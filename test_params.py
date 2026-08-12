@@ -8,6 +8,8 @@ import cv2
 import numpy as np
 import easyocr
 
+from bill_utils import ENHANCED_SETTINGS, FAST_SETTINGS, PRECISION_SETTINGS
+
 # 初始化
 print("初始化EasyOCR...")
 reader = easyocr.Reader(['en'], gpu=True, verbose=False)
@@ -20,38 +22,9 @@ cv2.putText(test_img, "WG06988685", (100, 500),
 
 # 测试不同参数
 configs = [
-    {
-        "name": "默认参数（快速版）",
-        "params": {
-            "detail": 1,
-            "paragraph": False,
-            "width_ths": 0.5,
-            "height_ths": 0.5,
-            "decoder": "greedy"
-        }
-    },
-    {
-        "name": "增强版参数",
-        "params": {
-            "detail": 1,
-            "paragraph": False,
-            "width_ths": 0.6,
-            "height_ths": 0.6,
-            "decoder": "greedy",
-            "beamWidth": 10
-        }
-    },
-    {
-        "name": "高精度版参数（修复后）",
-        "params": {
-            "detail": 1,
-            "paragraph": False,
-            "width_ths": 0.7,
-            "height_ths": 0.7,
-            "decoder": "greedy",
-            "beamWidth": 15
-        }
-    },
+    {"name": "默认参数（快速版）", "params": FAST_SETTINGS.as_kwargs()},
+    {"name": "增强版参数", "params": ENHANCED_SETTINGS.as_kwargs()},
+    {"name": "高精度版参数", "params": PRECISION_SETTINGS.as_kwargs()},
 ]
 
 print("\n开始测试不同参数...")
