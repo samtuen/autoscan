@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import re
-import shutil
 import sys
 import time
 from collections import defaultdict
@@ -23,6 +22,16 @@ import cv2
 import easyocr
 import numpy as np
 
+from file_ops import (
+    IMAGE_SUFFIXES,
+    DirectoryScanError,
+    FileMoveError,
+    ImageReadError,
+    ensure_dir,
+    list_images,
+    move_file,
+)
+
 try:
     import torch
 except Exception:  # pragma: no cover - 运行环境问题时只做诊断输出
@@ -30,7 +39,6 @@ except Exception:  # pragma: no cover - 运行环境问题时只做诊断输出
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
 
 # 支持更多格式变体
 BILL_NUMBER_PATTERNS = [
@@ -119,16 +127,45 @@ class PrecisionClassifier:
         print("初始化 EasyOCR（高精度模式）...")
 
         started_at = time.perf_counter()
-        self.reader = easyocr.Reader(["en"], gpu=self.use_gpu, verbose=False)
+        try:
+            self.reader = easyocr.Reader(["en"], gpu=self.use_gpu, verbose=False)
+        except Exception as exc:
+            raise RuntimeError(
+                f"EasyOCR 初始化失败: {exc}\n"
+                "请检查依赖安装、模型下载（首次运行需要网络）以及 GPU/CUDA 环境。"
+            ) from exc
         elapsed = time.perf_counter() - started_at
 
         print(f"EasyOCR 初始化完成，用时 {elapsed:.2f}s")
         print()
 
     def read_image(self, image_path: Path):
-        """读取图片，支持中文路径。"""
-        img_array = np.fromfile(str(image_path), dtype=np.uint8)
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        """读取图片，支持中文路径。
+
+        Raises:
+            ImageReadError: 文件无法读取或无法解码。
+        """
+        try:
+            img_array = np.fromfile(str(image_path), dtype=np.uint8)
+        except OSError as exc:
+            raise ImageReadError(f"读取文件失败: {exc}") from exc
+
+        if img_array.size == 0:
+            raise ImageReadError("文件为空")
+
+        img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        if img is None:
+            raise ImageReadError("解码失败（文件可能损坏或格式不支持）")
+        return img
+
+    def move_to(self, image_file: Path, target_dir: Path) -> bool:
+        """移动图片到目标目录，失败时打印错误并返回 False。"""
+        try:
+            move_file(image_file, target_dir)
+        except FileMoveError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
+            return False
+        return True
 
     def try_match_patterns(self, text: str):
         """尝试匹配所有编号模式。"""
@@ -211,7 +248,11 @@ class PrecisionClassifier:
                 return number, avg_conf, results
 
         except Exception as exc:
-            print(f"[WARN] OCR region failed ({region_name or 'unknown'}): {exc}")
+            print(
+                f"[WARN] OCR region failed ({region_name or 'unknown'}): {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
 
         return None, 0, []
 
@@ -254,42 +295,49 @@ class PrecisionClassifier:
         input_dir: str | Path = "photos",
         output_dir: str | Path = "output",
         unrecognized_dir: str | Path = "unrecognized",
-    ):
-        """批量处理图片。"""
+    ) -> int:
+        """批量处理图片。
+
+        Returns:
+            int: 移动失败的图片数量，0 表示全部处理成功。
+        """
         input_path = resolve_path(input_dir)
         output_path = resolve_path(output_dir)
         unrecognized_path = resolve_path(unrecognized_dir)
 
         for directory in (input_path, output_path, unrecognized_path):
-            directory.mkdir(exist_ok=True)
+            ensure_dir(directory)
 
         print(f"Input Dir: {input_path}")
         print(f"Output Dir: {output_path}")
         print(f"Unrecognized Dir: {unrecognized_path}")
 
-        image_files = sorted(
-            file
-            for file in input_path.iterdir()
-            if file.is_file() and file.suffix.lower() in IMAGE_SUFFIXES
-        )
+        image_files = list_images(input_path, IMAGE_SUFFIXES)
 
         print(f"找到 {len(image_files)} 张图片")
         if not image_files:
-            return
+            return 0
 
         success_count = 0
         failed_count = 0
+        error_count = 0
         batch_started_at = time.perf_counter()
 
         for index, image_file in enumerate(image_files, start=1):
             started_at = time.perf_counter()
             print(f"[{index}/{len(image_files)}] {image_file.name}...", end=" ", flush=True)
 
-            img = self.read_image(image_file)
+            try:
+                img = self.read_image(image_file)
+            except ImageReadError as exc:
+                print(f"X 无法读取: {exc}")
+                img = None
+
             if img is None:
-                print("X 无法读取")
-                shutil.move(str(image_file), str(unrecognized_path / image_file.name))
-                failed_count += 1
+                if self.move_to(image_file, unrecognized_path):
+                    failed_count += 1
+                else:
+                    error_count += 1
                 continue
 
             result = self.extract_bill_number(img)
@@ -300,17 +348,18 @@ class PrecisionClassifier:
                 print(f"OK {number} [{region}] {elapsed:.2f}s")
 
                 key = number[:5]
-                target_dir = output_path / key
-                target_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(image_file), str(target_dir / image_file.name))
-
-                self.classification_counts[key] += 1
-                success_count += 1
+                if self.move_to(image_file, output_path / key):
+                    self.classification_counts[key] += 1
+                    success_count += 1
+                else:
+                    error_count += 1
             else:
                 elapsed = time.perf_counter() - started_at
                 print(f"X 未识别 {elapsed:.2f}s")
-                shutil.move(str(image_file), str(unrecognized_path / image_file.name))
-                failed_count += 1
+                if self.move_to(image_file, unrecognized_path):
+                    failed_count += 1
+                else:
+                    error_count += 1
 
         total = success_count + failed_count
         total_elapsed = time.perf_counter() - batch_started_at
@@ -325,6 +374,8 @@ class PrecisionClassifier:
             print(f"平均每张: {total_elapsed / total:.2f}s")
         else:
             print("没有可处理的图片")
+        if error_count:
+            print(f"移动失败: {error_count} 张（详见上面的 ERROR 行）")
         print("=" * 60)
 
         print()
@@ -340,6 +391,8 @@ class PrecisionClassifier:
                 print(f"  ! {key}: {count} 张")
         else:
             print("  无")
+
+        return error_count
 
 
 def parse_args():
@@ -369,13 +422,22 @@ def main():
     print("=" * 60)
     print()
 
-    classifier = PrecisionClassifier(prefer_gpu=not args.cpu)
-    classifier.process_images(
-        input_dir=args.input_dir,
-        output_dir=args.output_dir,
-        unrecognized_dir=args.unrecognized_dir,
-    )
+    try:
+        classifier = PrecisionClassifier(prefer_gpu=not args.cpu)
+        error_count = classifier.process_images(
+            input_dir=args.input_dir,
+            output_dir=args.output_dir,
+            unrecognized_dir=args.unrecognized_dir,
+        )
+    except (RuntimeError, DirectoryScanError, OSError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\n已中断", file=sys.stderr)
+        return 130
+
+    return 1 if error_count else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

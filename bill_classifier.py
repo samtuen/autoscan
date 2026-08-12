@@ -11,14 +11,23 @@
 5. 支持更多格式变体
 """
 
-import os
 import re
-import shutil
+import sys
 from pathlib import Path
 import cv2
 import numpy as np
 import easyocr
 from collections import defaultdict
+
+from file_ops import (
+    IMAGE_SUFFIXES,
+    DirectoryScanError,
+    FileMoveError,
+    ImageReadError,
+    ensure_dir,
+    list_images,
+    move_file,
+)
 
 # 支持更多格式变体
 BILL_NUMBER_PATTERNS = [
@@ -50,15 +59,44 @@ class FixedClassifier:
 
     def __init__(self):
         print("初始化 EasyOCR...")
-        self.reader = easyocr.Reader(['en'], gpu=True, verbose=False)
+        try:
+            self.reader = easyocr.Reader(['en'], gpu=True, verbose=False)
+        except Exception as exc:
+            raise RuntimeError(
+                f"EasyOCR 初始化失败: {exc}\n"
+                "请检查依赖安装、模型下载（首次运行需要网络）以及 GPU/CUDA 环境。"
+            ) from exc
         print("初始化完成\n")
 
         self.classification_counts = defaultdict(int)
 
     def read_image(self, image_path):
-        """读取图片（支持中文路径）"""
-        img_array = np.fromfile(str(image_path), dtype=np.uint8)
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        """读取图片（支持中文路径）
+
+        Raises:
+            ImageReadError: 文件无法读取或无法解码。
+        """
+        try:
+            img_array = np.fromfile(str(image_path), dtype=np.uint8)
+        except OSError as exc:
+            raise ImageReadError(f"读取文件失败: {exc}") from exc
+
+        if img_array.size == 0:
+            raise ImageReadError("文件为空")
+
+        img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        if img is None:
+            raise ImageReadError("解码失败（文件可能损坏或格式不支持）")
+        return img
+
+    def move_to(self, image_file, target_dir):
+        """移动图片到目标目录，失败时打印错误并返回 False"""
+        try:
+            move_file(image_file, target_dir)
+        except FileMoveError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
+            return False
+        return True
 
     def try_match_patterns(self, text):
         """尝试匹配所有模式"""
@@ -132,8 +170,9 @@ class FixedClassifier:
                 avg_conf = np.mean([c for b, t, c in results])
                 return number, avg_conf, results
 
-        except Exception as e:
-            pass
+        except Exception as exc:
+            print(f"\n[WARN] OCR 区域识别失败 ({region_name or '未命名区域'}): {exc}",
+                  file=sys.stderr, flush=True)
 
         return None, 0, []
 
@@ -176,34 +215,41 @@ class FixedClassifier:
 
     def process_images(self, input_dir="photos", output_dir="output",
                        unrecognized_dir="unrecognized"):
-        """处理图片"""
+        """处理图片
 
-        for d in [Path(input_dir), Path(output_dir), Path(unrecognized_dir)]:
-            d.mkdir(exist_ok=True)
+        Returns:
+            int: 移动失败的图片数量，0 表示全部处理成功。
+        """
 
         input_path = Path(input_dir)
         output_path = Path(output_dir)
         unrecognized_path = Path(unrecognized_dir)
 
-        image_files = [
-            f for f in input_path.iterdir()
-            if f.is_file() and f.suffix.lower() in {'.jpg', '.jpeg', '.png', '.bmp'}
-        ]
-        image_files = sorted(image_files)
+        for d in (input_path, output_path, unrecognized_path):
+            ensure_dir(d)
+
+        image_files = list_images(input_path, IMAGE_SUFFIXES)
 
         print(f"找到 {len(image_files)} 张图片\n")
 
         success_count = 0
         failed_count = 0
+        error_count = 0
 
         for i, image_file in enumerate(image_files, 1):
             print(f"[{i}/{len(image_files)}] {image_file.name}...", end=" ", flush=True)
 
-            img = self.read_image(image_file)
+            try:
+                img = self.read_image(image_file)
+            except ImageReadError as exc:
+                print(f"X 无法读取: {exc}")
+                img = None
+
             if img is None:
-                print("X 无法读取")
-                shutil.move(str(image_file), str(unrecognized_path / image_file.name))
-                failed_count += 1
+                if self.move_to(image_file, unrecognized_path):
+                    failed_count += 1
+                else:
+                    error_count += 1
                 continue
 
             result = self.extract_bill_number(img)
@@ -213,16 +259,17 @@ class FixedClassifier:
                 print(f"OK {number}")
 
                 key = number[:5]
-                target_dir = output_path / key
-                target_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(image_file), str(target_dir / image_file.name))
-
-                self.classification_counts[key] += 1
-                success_count += 1
+                if self.move_to(image_file, output_path / key):
+                    self.classification_counts[key] += 1
+                    success_count += 1
+                else:
+                    error_count += 1
             else:
                 print("X 未识别")
-                shutil.move(str(image_file), str(unrecognized_path / image_file.name))
-                failed_count += 1
+                if self.move_to(image_file, unrecognized_path):
+                    failed_count += 1
+                else:
+                    error_count += 1
 
         # 统计报告
         total = success_count + failed_count
@@ -236,6 +283,8 @@ class FixedClassifier:
             print(f"成功分类: {success_count} 张")
             print(f"识别失败: {failed_count} 张")
             print("⚠ photos文件夹中没有找到图片文件")
+        if error_count:
+            print(f"⚠ 移动失败: {error_count} 张（详见上面的 ERROR 行）")
         print("=" * 60)
 
         # 分类统计
@@ -255,6 +304,8 @@ class FixedClassifier:
         else:
             print("  无")
 
+        return error_count
+
 
 def main():
     print("=" * 60)
@@ -269,9 +320,18 @@ def main():
     print("=" * 60)
     print()
 
-    classifier = FixedClassifier()
-    classifier.process_images()
+    try:
+        classifier = FixedClassifier()
+        error_count = classifier.process_images()
+    except (RuntimeError, DirectoryScanError, OSError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\n已中断", file=sys.stderr)
+        return 130
+
+    return 1 if error_count else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

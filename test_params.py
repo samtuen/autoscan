@@ -4,13 +4,23 @@
 测试不同参数组合的识别效果
 """
 
+import sys
+
 import cv2
 import numpy as np
 import easyocr
 
+from file_ops import wait_for_exit
+
 # 初始化
 print("初始化EasyOCR...")
-reader = easyocr.Reader(['en'], gpu=True, verbose=False)
+try:
+    reader = easyocr.Reader(['en'], gpu=True, verbose=False)
+except Exception as exc:
+    print(f"[ERROR] EasyOCR 初始化失败: {exc}", file=sys.stderr)
+    print("请检查依赖安装、模型下载（首次运行需要网络）以及 GPU/CUDA 环境。", file=sys.stderr)
+    wait_for_exit()
+    sys.exit(1)
 
 # 创建测试图片
 print("创建测试图片...")
@@ -57,6 +67,8 @@ configs = [
 print("\n开始测试不同参数...")
 print("=" * 60)
 
+failures = 0
+
 for config in configs:
     print(f"\n测试: {config['name']}")
     print("-" * 60)
@@ -67,9 +79,13 @@ for config in configs:
                 print(f"  识别到: '{text}' (置信度: {conf:.2f})")
         else:
             print("  未识别到任何文本")
-    except Exception as e:
-        print(f"  错误: {e}")
+    except Exception as exc:
+        failures += 1
+        print(f"  错误: {exc}", file=sys.stderr)
 
 print("\n" + "=" * 60)
 print("测试完成！")
-input("\n按回车键退出...")
+if failures:
+    print(f"有 {failures} 组参数执行失败（详见上面的错误行）", file=sys.stderr)
+wait_for_exit()
+sys.exit(1 if failures else 0)

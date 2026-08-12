@@ -37,10 +37,20 @@ if "%1"=="" (
     python fix_merge.py
 ) else (
     echo [错误] 未知命令: %1
+    echo.
+    pause
+    exit /b 2
 )
+
+set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.
 echo ========================================
-echo 执行完成!
+if "%EXIT_CODE%"=="0" (
+    echo 执行完成!
+) else (
+    echo [错误] 执行失败，退出码: %EXIT_CODE%
+)
 echo ========================================
 pause
+exit /b %EXIT_CODE%

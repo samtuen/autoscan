@@ -36,9 +36,17 @@ if ($args.Count -eq 0) {
     python fix_merge.py
 } else {
     Write-Host "[错误] 未知命令: $($args[0])" -ForegroundColor Red
+    exit 2
 }
+
+$exitCode = $LASTEXITCODE
 
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "执行完成!" -ForegroundColor Cyan
+if ($exitCode -eq 0) {
+    Write-Host "执行完成!" -ForegroundColor Cyan
+} else {
+    Write-Host "[错误] 执行失败，退出码: $exitCode" -ForegroundColor Red
+}
 Write-Host "========================================" -ForegroundColor Cyan
+exit $exitCode

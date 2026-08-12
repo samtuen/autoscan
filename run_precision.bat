@@ -21,9 +21,15 @@ if not exist "%PYTHON_EXE%" (
 )
 
 "%PYTHON_EXE%" "%~dp0bill_classifier_precision.py"
+set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.
 echo ============================================================
-echo Finished
+if "%EXIT_CODE%"=="0" (
+    echo Finished
+) else (
+    echo [ERROR] Failed with exit code: %EXIT_CODE%
+)
 echo ============================================================
 pause
+exit /b %EXIT_CODE%
