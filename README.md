@@ -21,7 +21,10 @@ autoscan/
 ├── output/                      # 分类结果输出目录（自动创建）
 ├── unrecognized/                # 识别失败的图片（自动创建）
 ├── errorlog/                    # 错误日志目录
-├── bill_classifier.py           # 主分类程序
+├── bill_utils.py                # 公共工具（OCR策略、目录扫描、文件移动）
+├── bill_classifier.py           # 主分类程序（快速模式）
+├── bill_classifier_enhanced.py  # 增强模式
+├── bill_classifier_precision.py # 高精度模式
 ├── bill_classifier_diagnostic.py # 诊断模式程序
 ├── clean_suspicious.py          # 清理可疑分类
 ├── fix_merge.py                 # 合并错误分类

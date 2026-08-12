@@ -15,22 +15,16 @@
     python clean_suspicious.py --dry-run     # 预览模式，不实际移动
 """
 
-import shutil
 import argparse
 from pathlib import Path
-from collections import defaultdict
 
-
-def get_image_count(folder: Path) -> int:
-    """获取文件夹中的图片数量"""
-    if not folder.exists() or not folder.is_dir():
-        return 0
-
-    count = 0
-    for f in folder.iterdir():
-        if f.is_file() and f.suffix.lower() in {'.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif'}:
-            count += 1
-    return count
+from bill_utils import (
+    EXTENDED_IMAGE_SUFFIXES,
+    count_images,
+    list_image_files,
+    move_images,
+    remove_empty_folder,
+)
 
 
 def scan_output_folder(output_dir: Path, threshold: int = 5) -> dict:
@@ -52,7 +46,7 @@ def scan_output_folder(output_dir: Path, threshold: int = 5) -> dict:
     for item in output_dir.iterdir():
         if item.is_dir():
             total_folders += 1
-            count = get_image_count(item)
+            count = count_images(item, EXTENDED_IMAGE_SUFFIXES)
             total_images += count
 
             if 0 < count < threshold:  # 大于0但小于阈值
@@ -65,44 +59,6 @@ def scan_output_folder(output_dir: Path, threshold: int = 5) -> dict:
     print(f"  可疑文件夹数: {len(suspicious)} (图片 < {threshold}张)")
 
     return suspicious
-
-
-def move_images_to_root(source_folder: Path, target_folder: Path, dry_run: bool = False) -> int:
-    """
-    将源文件夹中的所有图片移动到目标文件夹
-
-    Returns:
-        int: 成功移动的图片数量
-    """
-    moved_count = 0
-    image_files = [
-        f for f in source_folder.iterdir()
-        if f.is_file() and f.suffix.lower() in {'.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif'}
-    ]
-
-    for img_file in image_files:
-        # 构建目标路径（如果重名则添加前缀）
-        target_path = target_folder / img_file.name
-
-        # 处理重名问题
-        counter = 1
-        original_target = target_path
-        while target_path.exists():
-            stem = original_target.stem
-            suffix = original_target.suffix
-            target_path = target_folder / f"{stem}_{counter}{suffix}"
-            counter += 1
-
-        if dry_run:
-            print(f"    [预览] {img_file.name} -> {target_path.name}")
-        else:
-            try:
-                shutil.move(str(img_file), str(target_path))
-                moved_count += 1
-            except Exception as e:
-                print(f"    [错误] 移动失败 {img_file.name}: {e}")
-
-    return moved_count
 
 
 def clean_suspicious_folders(output_dir: Path, threshold: int = 5, dry_run: bool = False):
@@ -165,26 +121,17 @@ def clean_suspicious_folders(output_dir: Path, threshold: int = 5, dry_run: bool
 
         if dry_run:
             # 预览模式
-            image_files = [
-                f for f in source_folder.iterdir()
-                if f.is_file() and f.suffix.lower() in {'.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif'}
-            ]
-            for img_file in image_files:
+            for img_file in list_image_files(source_folder, EXTENDED_IMAGE_SUFFIXES):
                 print(f"  [预览] {img_file.name}")
             total_moved += count
         else:
             # 实际移动到待检查文件夹
-            target_folder = review_folder
-            moved = move_images_to_root(source_folder, target_folder, dry_run=False)
+            moved = move_images(source_folder, review_folder,
+                                suffixes=EXTENDED_IMAGE_SUFFIXES, indent="    ")
             total_moved += moved
 
-            # 删除空文件夹
-            try:
-                source_folder.rmdir()
+            if remove_empty_folder(source_folder, moved=moved):
                 deleted_folders.append(folder_name)
-                print(f"  ✓ 已移动 {moved} 张，已删除文件夹")
-            except Exception as e:
-                print(f"  ⚠ 已移动 {moved} 张，但删除文件夹失败: {e}")
 
     # 总结
     print("\n" + "=" * 60)
