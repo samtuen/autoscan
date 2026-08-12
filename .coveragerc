@@ -1,0 +1,10 @@
+[run]
+source = .
+omit =
+    tests/*
+    # 手工调参脚本，导入即会初始化 EasyOCR 并等待输入，不适合自动化测试
+    test_params.py
+    hello_world.py
+
+[report]
+show_missing = True

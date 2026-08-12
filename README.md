@@ -217,6 +217,16 @@ python fix_merge.py
 
 **A**: 本系统已修复中文文件名支持问题，可以正常处理中文文件名。
 
+## 运行单元测试
+
+测试用替身模拟 `easyocr` / `cv2` / `torch`，不需要 GPU 也不会下载模型：
+
+```bash
+pip install -r requirements-dev.txt
+pytest                                   # 运行全部单元测试
+pytest --cov --cov-config=.coveragerc    # 带覆盖率报告
+```
+
 ## 技术架构
 
 - **OCR引擎**: EasyOCR
